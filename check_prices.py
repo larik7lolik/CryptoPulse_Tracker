@@ -306,10 +306,19 @@ async def main() -> int:
         log.error("Не заданы BOT_TOKEN или DATABASE_URL")
         return 1
 
-    # Supabase отдаёт postgresql://..., asyncpg ждёт именно такую схему
+    # Supabase отдаёт postgresql://..., asyncpg ждёт именно такую схему.
+    # Параметр ssl вытаскиваем из query-строки: asyncpg принимает его
+    # только аргументом connect(), в DSN он даёт ошибку.
     dsn = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
+    ssl_mode: str | None = None
+    if "?" in dsn:
+        dsn, _, query = dsn.partition("?")
+        params = dict(
+            part.split("=", 1) for part in query.split("&") if "=" in part
+        )
+        ssl_mode = params.get("ssl") or params.get("sslmode")
 
-    conn = await asyncpg.connect(dsn, timeout=HTTP_TIMEOUT)
+    conn = await asyncpg.connect(dsn, timeout=HTTP_TIMEOUT, ssl=ssl_mode)
     try:
         await ensure_schema(conn)
 
