@@ -1,0 +1,35 @@
+name: Check prices (cron)
+
+# Проверка цен и отправка алертов каждые 5 минут.
+# Сервер не нужен: GitHub Actions запускает check_prices.py и завершается.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  # Ручной запуск из вкладки Actions — удобно для проверки после настройки
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Установка Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Установка зависимостей
+        run: pip install -r requirements.txt
+
+      - name: Проверка цен и отправка алертов
+        run: python check_prices.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}

@@ -29,21 +29,8 @@ services:
       retries: 10
     restart: unless-stopped
 
-  bot:
-    build: .
-    container_name: cryptopulse_bot
-    env_file:
-      - .env
-    environment:
-      # Внутри контейнеров адреса сервисов отличаются от localhost
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/cryptopulse
-      REDIS_URL: redis://redis:6379
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
+# Сервис бота в compose больше не нужен: polling убран,
+# алерты шлёт check_prices.py через GitHub Actions (см. README)
 
 volumes:
   pgdata:

@@ -1,4 +1,14 @@
-"""Точка входа CryptoPulse: инициализация, роутеры, polling."""
+"""Точка входа CryptoPulse: сборка диспетчера и проверка подключений.
+
+Long polling убран: бот больше не «висит» в ожидании сообщений.
+Проверка цен и отправка алертов выполняются standalone-скриптом
+check_prices.py по расписанию GitHub Actions (см. .github/workflows/cron.yml).
+
+Здесь остаётся:
+* build_dispatcher() — сборка диспетчера (используется dialog_test.py);
+* main() — разовая проверка подключения к Redis/PostgreSQL, после которой
+  процесс завершается (точка входа `python -m bot.main`).
+"""
 
 from __future__ import annotations
 
@@ -6,10 +16,7 @@ import asyncio
 import logging
 import sys
 
-from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
-from aiogram.types import ErrorEvent
+from aiogram import Dispatcher
 
 from bot.db.base import Base
 from bot.db.session import close_engine, engine
@@ -20,9 +27,7 @@ from bot.handlers import common as common_handlers
 from bot.handlers import create as create_handlers
 from bot.handlers import subscriptions as subscriptions_handlers
 from bot.middlewares import LastActiveMiddleware
-from bot.services.coingecko import coingecko
 from bot.services.redis_client import close_redis, get_redis, init_redis
-from bot.services.scheduler import start_scheduler, stop_scheduler
 from config import settings
 
 log = logging.getLogger("cryptopulse")
@@ -37,7 +42,6 @@ def setup_logging() -> None:
         stream=sys.stdout,
     )
     logging.getLogger("aiogram").setLevel(logging.INFO)
-    logging.getLogger("apscheduler").setLevel(logging.WARNING)
     logging.getLogger("aiohttp").setLevel(logging.WARNING)
 
 
@@ -66,53 +70,20 @@ def build_dispatcher() -> Dispatcher:
     return dp
 
 
-async def on_startup(bot: Bot) -> None:
-    """Стартовые задачи: HTTP-клиент, схема БД, планировщик."""
-    await coingecko.startup()
-    await create_tables()
-    start_scheduler(bot)
-    log.info("CryptoPulse запущен (ADMIN_ID=%s)", settings.admin_id)
-
-
-async def on_shutdown() -> None:
-    """Корректное закрытие всех ресурсов."""
-    stop_scheduler()
-    await coingecko.shutdown()
-    await close_redis()
-    await close_engine()
-    log.info("Ресурсы освобождены, бот остановлен")
-
-
 async def main() -> None:
-    """Главная корутина: Redis -> бот -> long polling."""
+    """Разовая проверка подключений; процесс завершается, polling не запускается."""
     setup_logging()
 
-    # 1. Redis нужен до диспетчера (FSM) и до планировщика (кэш цен)
+    # Redis и PostgreSQL пингуются при инициализации — сразу видно проблемы
     await init_redis()
+    await create_tables()
 
-    # 2. Telegram-клиент и диспетчер
-    bot = Bot(
-        token=settings.bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    await close_redis()
+    await close_engine()
+    log.info(
+        "CryptoPulse: подключения в порядке. "
+        "Polling отключён — алерты отправляет check_prices.py (GitHub Actions)."
     )
-    dp = build_dispatcher()
-
-    @dp.error()
-    async def on_error(event: ErrorEvent) -> bool:
-        """Централизованная обработка ошибок обработчиков."""
-        log.exception(
-            "Ошибка обработки апдейта: %s", event.exception, exc_info=event.exception
-        )
-        return True  # ошибки не роняют polling
-
-    # 3. HTTP-клиент CoinGecko, схема БД, APScheduler
-    await on_startup(bot)
-
-    try:
-        await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
-    finally:
-        await on_shutdown()
-        await bot.session.close()
 
 
 if __name__ == "__main__":

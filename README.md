@@ -10,7 +10,7 @@ Telegram-бот — трекер цен криптовалют с алертам
 |---|---|
 | Онбординг | `/start`, автологин, главное меню (inline-кнопки) |
 | Создание подписки | Пошаговый FSM-диалог: тикер → порог → период → подтверждение |
-| Мониторинг | APScheduler + CoinGecko, кэш цен в Redis, уведомления 📈/📉 |
+| Мониторинг | GitHub Actions cron + CoinGecko, алерты 📈/📉 |
 | Управление | `/subscriptions`: порог, период, пауза, удаление |
 | Админка | `/admin`, `/users`, `/delete_user`, карточка по форварду сообщения |
 | Геймификация | `/achievements`: 🎯 📊 🔥 💎 |
@@ -19,7 +19,7 @@ Telegram-бот — трекер цен криптовалют с алертам
 ## 🛠 Стек
 
 Python 3.11+ · aiogram 3.x · PostgreSQL (SQLAlchemy 2.0 async + asyncpg) ·
-Redis · APScheduler · CoinGecko API · Docker
+Redis · CoinGecko API · GitHub Actions · Docker
 
 ## 📁 Структура проекта
 
@@ -27,10 +27,13 @@ Redis · APScheduler · CoinGecko API · Docker
 CryptoPulse/
 ├── config.py                 # настройки из .env
 ├── requirements.txt
-├── docker-compose.yml        # bot + postgres + redis
+├── check_prices.py           # standalone-проверка цен для cron (GitHub Actions)
+├── .github/workflows/
+│   └── cron.yml              # расписание: каждые 5 минут
+├── docker-compose.yml        # postgres + redis (для тестов)
 ├── Dockerfile
 └── bot/
-    ├── main.py               # точка входа: роутеры, polling, lifecycle
+    ├── main.py               # сборка диспетчера + проверка подключений
     ├── middlewares.py        # метка последней активности
     ├── states.py             # FSM-состояния диалогов
     ├── utils.py              # форматирование + валидаторы ввода
@@ -52,26 +55,28 @@ CryptoPulse/
         ├── coingecko.py      # клиент API: цены, Top-10, поиск тикера
         ├── redis_client.py   # единый клиент Redis + JSON-кэш
         ├── monitor.py        # движок проверки цен и отправки алертов
-        ├── scheduler.py      # APScheduler
         ├── achievements.py   # логика достижений
         └── users.py          # регистрация/активность пользователей
 ```
 
-## 🚀 Быстрый старт (Docker — рекомендуется)
+## 🚀 Быстрый старт (Docker — для разработки)
 
 ```bash
 # 1. Скопируйте переменные окружения и заполните BOT_TOKEN / ADMIN_ID
 cp .env.example .env
 
-# 2. Поднимите Postgres, Redis и бота
-docker compose up -d --build
+# 2. Поднимите PostgreSQL и Redis (нужны для тестов)
+docker compose up -d
 
-# 3. Логи бота
-docker compose logs -f bot
+# 3. Проверка подключений (Redis + PostgreSQL, процесс завершается)
+python -m bot.main
 ```
 
 Получить токен: [@BotFather](https://t.me/BotFather) → `/newbot`.
 Узнать свой Telegram ID: [@userinfobot](https://t.me/userinfobot) → вписать в `ADMIN_ID`.
+
+Сам бот по расписанию работает в GitHub Actions — см. раздел
+«⚡ Деплой через GitHub Actions».
 
 ## 🖥 Локальный запуск (без Docker)
 
@@ -85,6 +90,28 @@ pip install -r requirements.txt
 ```
 
 Таблицы создаются автоматически при старте (`Base.metadata.create_all`).
+
+## ⚡ Деплой через GitHub Actions
+
+Сервер не нужен: бот не крутит long polling, а проверка цен и отправка
+алертов выполняются standalone-скриптом `check_prices.py` по расписанию —
+каждые 5 минут (`.github/workflows/cron.yml`, cron `*/5 * * * *`).
+Каждый запуск: установка Python → `pip install -r requirements.txt` →
+`python check_prices.py`, после чего воркер завершается.
+
+**Настройка (один раз):**
+
+1. GitHub → репозиторий → **Settings → Secrets and variables → Actions**
+2. Кнопка **New repository secret**, добавить два секрета:
+   - `BOT_TOKEN` — токен бота от @BotFather;
+   - `DATABASE_URL` — URL внешней PostgreSQL (Supabase), например
+     `postgresql://user:pass@host:5432/postgres` (схема `postgresql://`
+     и `postgresql+asyncpg://` обрабатываются одинаково).
+3. Вкладка **Actions** → выбить workflow → **Run workflow** (ручная проверка).
+
+Дальше workflow сам сработает по расписанию; статус и логи каждого прогона
+видны во вкладке Actions. Логи скрипта содержат найденные подписки,
+полученные цены и отправленные алерты.
 
 ## 🧪 Тесты
 
@@ -117,13 +144,17 @@ pip install -r requirements.txt
 
 ## 🧠 Как работает мониторинг
 
-1. APScheduler раз в `CHECK_JOB_SECONDS` ищет подписки с `next_check_at <= now`.
-2. Цены запрашиваются **одним** пакетным запросом `/simple/price` и кэшируются
-   в Redis (`PRICE_CACHE_TTL`), чтобы не упираться в лимит бесплатного API.
+1. GitHub Actions каждые 5 минут запускает `check_prices.py`, который ищет
+   подписки с `next_check_at <= now` в PostgreSQL (переменная `DATABASE_URL`).
+2. Цены запрашиваются **одним** пакетным запросом `/simple/price`
+   (лимит бесплатного API ~30 запросов/мин).
 3. Сравнение `current_price` ↔ `last_price` в PostgreSQL.
-4. `|изменение| >= порога` → уведомление 📈🟢 / 📉🔴 с кнопкой «Открыть график».
-5. `last_price` и `next_check_at` обновляются после каждой проверки.
-6. `TelegramForbiddenError` → профиль пользователя удаляется каскадно.
+4. `|изменение| >= порога` → уведомление 📈🟢 / 📉🔴 с кнопкой «Открыть график»
+   через Telegram Bot API (`requests`, POST `/sendMessage`).
+5. `last_price` и `next_check_at` обновляются после каждой проверки
+   (при недоставке алерта `last_price` не трогается, чтобы не потерять
+   срабатывание).
+6. HTTP 403 → профиль пользователя удаляется каскадно.
 
 ## 🏆 Достижения
 

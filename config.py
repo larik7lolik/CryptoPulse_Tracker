@@ -33,6 +33,18 @@ def _str(name: str, default: str) -> str:
     return raw.strip() if raw and raw.strip() else default
 
 
+def _database_url(raw: str) -> str:
+    """Приводит URL БД к asyncpg-схеме, если драйвер не указан.
+
+    Провайдеры (Railway, Compose) отдают `postgresql://...`, а SQLAlchemy
+    async-движку нужен `postgresql+asyncpg://`. Уже указанная схема
+    (`+asyncpg`, `+psycopg`) не меняется.
+    """
+    if raw.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + raw[len("postgresql://") :]
+    return raw
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Неизменяемый снимок настроек приложения."""
@@ -52,9 +64,11 @@ class Settings:
 settings = Settings(
     bot_token=_str("BOT_TOKEN", ""),
     admin_id=_int("ADMIN_ID", 0),
-    database_url=_str(
-        "DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/cryptopulse",
+    database_url=_database_url(
+        _str(
+            "DATABASE_URL",
+            "postgresql+asyncpg://postgres:postgres@localhost:5432/cryptopulse",
+        )
     ),
     redis_url=_str("REDIS_URL", "redis://localhost:6379"),
     coingecko_api_url=_str(
