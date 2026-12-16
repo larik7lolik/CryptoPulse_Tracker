@@ -1,0 +1,1 @@
+"""Пакет CryptoPulse bot."""

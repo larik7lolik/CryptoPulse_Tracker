@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Локальные переменные окружения
+.env
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store
+
+# Логи
+*.log
+logs/
